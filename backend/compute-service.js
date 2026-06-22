@@ -1,7 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const dayjs = require('dayjs');
-const { generateHardwareLogs } = require('./data/hardware-logs');
+const { hardwareLogs } = require('./data/hardware-logs');
 const { computeDailyStats, computeWeeklyStats, computeMoM, computeProjectStats, checkWarnings } = require('./services/calculator');
 
 const app = express();
@@ -10,22 +10,20 @@ const PORT = 8917;
 app.use(cors());
 app.use(express.json());
 
-const hardwareLogs = generateHardwareLogs();
-
 function getThisWeekRange() {
-  const today = dayjs();
+  const today = dayjs('2026-06-22');
   const startOfWeek = today.startOf('week').add(1, 'day');
-  const endOfWeek = today.endOf('week').add(1, 'day');
   return {
     start: startOfWeek.format('YYYY-MM-DD'),
-    end: endOfWeek.format('YYYY-MM-DD'),
+    end: today.format('YYYY-MM-DD'),
   };
 }
 
 function getLastWeekRange() {
-  const today = dayjs();
-  const startOfLastWeek = today.subtract(1, 'week').startOf('week').add(1, 'day');
-  const endOfLastWeek = today.subtract(1, 'week').endOf('week').add(1, 'day');
+  const thisWeek = getThisWeekRange();
+  const dayCount = dayjs(thisWeek.end).diff(dayjs(thisWeek.start), 'day') + 1;
+  const startOfLastWeek = dayjs(thisWeek.start).subtract(1, 'week');
+  const endOfLastWeek = startOfLastWeek.add(dayCount - 1, 'day');
   return {
     start: startOfLastWeek.format('YYYY-MM-DD'),
     end: endOfLastWeek.format('YYYY-MM-DD'),
