@@ -1,14 +1,31 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import SummaryCards from './components/SummaryCards.jsx';
 import DeviceTable from './components/DeviceTable.jsx';
 import ProjectTable from './components/ProjectTable.jsx';
 import FilterBar from './components/FilterBar.jsx';
 import TrendChart from './components/TrendChart.jsx';
+import {
+  computeWeeklyStats,
+  computeMoM,
+  checkWarnings,
+  getThisWeekRange,
+  getLastWeekRange,
+  getTrendData,
+  computeSummary,
+} from './utils/calculator.js';
+
+const DEFAULT_THRESHOLDS = {
+  consecutiveDays: 3,
+  computeThreshold: 90,
+  storageThreshold: 85,
+};
 
 function App() {
   const [activeTab, setActiveTab] = useState('devices');
-  const [summary, setSummary] = useState(null);
+  const [allLogs, setAllLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [filters, setFilters] = useState({
     deviceId: '',
     project: '',
@@ -18,46 +35,95 @@ function App() {
     projects: [],
     deviceIds: [],
   });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [trendData, setTrendData] = useState([]);
+
+  const [thresholds, setThresholds] = useState(DEFAULT_THRESHOLDS);
+  const [selectedDeviceId, setSelectedDeviceId] = useState(null);
 
   useEffect(() => {
-    fetchSummary();
-    fetchFilterOptions();
-    fetchTrendData();
+    fetchAllData();
   }, []);
 
-  const fetchSummary = async () => {
+  const fetchAllData = async () => {
     try {
       setLoading(true);
-      const response = await axios.get('/api/view/summary');
-      setSummary(response.data.summary);
+      const response = await axios.get('/api/logs');
+      const logs = response.data.data;
+      setAllLogs(logs);
+
+      const projects = [...new Set(logs.map(l => l.project))].sort();
+      const deviceIds = [...new Set(logs.map(l => l.deviceId))].sort();
+      setFilterOptions({ projects, deviceIds });
+
       setError(null);
     } catch (err) {
-      setError('获取概览数据失败，请检查后端服务是否启动');
+      setError('获取数据失败，请检查后端服务是否启动');
       console.error(err);
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchFilterOptions = async () => {
-    try {
-      const response = await axios.get('/api/view/filters');
-      setFilterOptions(response.data);
-    } catch (err) {
-      console.error('获取筛选选项失败', err);
+  const warningDevices = useMemo(() => {
+    if (allLogs.length === 0) return [];
+
+    const thisWeek = getThisWeekRange();
+    const lastWeek = getLastWeekRange();
+
+    const thisWeekStats = computeWeeklyStats(allLogs, thisWeek.start, thisWeek.end);
+    const lastWeekStats = computeWeeklyStats(allLogs, lastWeek.start, lastWeek.end);
+    const momStats = computeMoM(thisWeekStats, lastWeekStats);
+
+    return checkWarnings(
+      momStats,
+      allLogs,
+      thresholds.consecutiveDays,
+      thresholds.computeThreshold,
+      thresholds.storageThreshold
+    );
+  }, [allLogs, thresholds]);
+
+  const displaySummary = useMemo(() => {
+    if (warningDevices.length === 0) return null;
+
+    if (selectedDeviceId) {
+      const device = warningDevices.find(d => d.deviceId === selectedDeviceId);
+      if (!device) return null;
+      return {
+        ...device,
+        totalDevices: 1,
+        totalProjects: 1,
+        totalStorageCapacityTB: device.totalStorageTB,
+        totalStorageUsedTB: device.avgStorageUsedTB,
+        totalMaterial3DStorageTB: device.avgMaterial3DStorageTB,
+        overallStorageUsagePercent: device.avgStorageUsagePercent,
+        warningDeviceCount: device.hasWarning ? 1 : 0,
+        criticalWarningCount: device.warningLevel === 'critical' ? 1 : 0,
+        computeMoM: device.computeUtilMoM,
+        storageMoM: device.storageMoM,
+        isSingleDevice: true,
+        deviceId: device.deviceId,
+        project: device.project,
+      };
     }
+
+    return computeSummary(warningDevices, true);
+  }, [warningDevices, selectedDeviceId]);
+
+  const displayTrendData = useMemo(() => {
+    if (allLogs.length === 0) return [];
+    return getTrendData(allLogs, 14, selectedDeviceId);
+  }, [allLogs, selectedDeviceId]);
+
+  const handleThresholdChange = (key, value) => {
+    setThresholds(prev => ({ ...prev, [key]: value }));
   };
 
-  const fetchTrendData = async () => {
-    try {
-      const response = await axios.get('/api/view/trend?days=14');
-      setTrendData(response.data.data);
-    } catch (err) {
-      console.error('获取趋势数据失败', err);
-    }
+  const handleDeviceSelect = (deviceId) => {
+    setSelectedDeviceId(deviceId === selectedDeviceId ? null : deviceId);
+  };
+
+  const handleResetThresholds = () => {
+    setThresholds(DEFAULT_THRESHOLDS);
   };
 
   const handleFilterChange = (key, value) => {
@@ -65,8 +131,7 @@ function App() {
   };
 
   const handleRefresh = () => {
-    fetchSummary();
-    fetchTrendData();
+    fetchAllData();
   };
 
   return (
@@ -83,13 +148,38 @@ function App() {
           <div className="loading">加载中...</div>
         ) : (
           <>
-            <SummaryCards summary={summary} />
+            <SummaryCards
+              summary={displaySummary}
+              thresholds={thresholds}
+              onThresholdChange={handleThresholdChange}
+              onResetThresholds={handleResetThresholds}
+              selectedDeviceId={selectedDeviceId}
+              onDeviceSelect={handleDeviceSelect}
+              deviceIds={filterOptions.deviceIds}
+            />
 
             <div className="section">
               <div className="section-title">
-                <span>资源使用趋势（近14天）</span>
+                <span>
+                  资源使用趋势（近14天）
+                  {selectedDeviceId && (
+                    <span className="selected-device-tag">
+                      · {selectedDeviceId}
+                      <button
+                        className="clear-selection-btn"
+                        onClick={() => setSelectedDeviceId(null)}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+                </span>
               </div>
-              <TrendChart data={trendData} />
+              <TrendChart
+                data={displayTrendData}
+                computeThreshold={thresholds.computeThreshold}
+                storageThreshold={thresholds.storageThreshold}
+              />
             </div>
 
             <div className="section">
@@ -117,7 +207,12 @@ function App() {
               />
 
               {activeTab === 'devices' ? (
-                <DeviceTable filters={filters} />
+                <DeviceTable
+                  devices={warningDevices}
+                  filters={filters}
+                  selectedDeviceId={selectedDeviceId}
+                  onDeviceSelect={handleDeviceSelect}
+                />
               ) : (
                 <ProjectTable filters={filters} />
               )}

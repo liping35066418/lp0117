@@ -1,9 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 
-function DeviceTable({ filters }) {
-  const [devices, setDevices] = useState([]);
-  const [loading, setLoading] = useState(true);
+function DeviceTable({ devices, filters, selectedDeviceId, onDeviceSelect }) {
   const [pagination, setPagination] = useState({
     page: 1,
     pageSize: 20,
@@ -12,35 +9,79 @@ function DeviceTable({ filters }) {
   });
   const [sortBy, setSortBy] = useState('deviceId');
   const [sortOrder, setSortOrder] = useState('asc');
+  const selectedRowRef = useRef(null);
 
-  useEffect(() => {
-    fetchDevices();
-  }, [filters, sortBy, sortOrder, pagination.page, pagination.pageSize]);
+  const filteredDevices = useMemo(() => {
+    let result = [...devices];
 
-  const fetchDevices = async () => {
-    try {
-      setLoading(true);
-      const params = {
-        page: pagination.page,
-        pageSize: pagination.pageSize,
-        sortBy,
-        sortOrder,
-      };
-      if (filters.deviceId) params.deviceId = filters.deviceId;
-      if (filters.project) params.project = filters.project;
-      if (filters.warningLevel && filters.warningLevel !== 'all') {
-        params.warningLevel = filters.warningLevel;
+    if (filters.deviceId) {
+      result = result.filter(d =>
+        d.deviceId.toLowerCase().includes(filters.deviceId.toLowerCase())
+      );
+    }
+    if (filters.project) {
+      result = result.filter(d => d.project === filters.project);
+    }
+    if (filters.warningLevel && filters.warningLevel !== 'all') {
+      if (filters.warningLevel === 'warning') {
+        result = result.filter(d => d.hasWarning && d.warningLevel !== 'critical');
+      } else if (filters.warningLevel === 'critical') {
+        result = result.filter(d => d.warningLevel === 'critical');
+      } else if (filters.warningLevel === 'normal') {
+        result = result.filter(d => !d.hasWarning);
+      }
+    }
+
+    result.sort((a, b) => {
+      let aVal = a[sortBy];
+      let bVal = b[sortBy];
+
+      if (typeof aVal === 'string') {
+        aVal = aVal.toLowerCase();
+        bVal = bVal.toLowerCase();
       }
 
-      const response = await axios.get('/api/view/devices', { params });
-      setDevices(response.data.data);
-      setPagination(response.data.pagination);
-    } catch (err) {
-      console.error('获取设备列表失败', err);
-    } finally {
-      setLoading(false);
+      if (sortOrder === 'asc') {
+        return aVal > bVal ? 1 : -1;
+      } else {
+        return aVal < bVal ? 1 : -1;
+      }
+    });
+
+    return result;
+  }, [devices, filters, sortBy, sortOrder]);
+
+  const paginatedDevices = useMemo(() => {
+    const start = (pagination.page - 1) * pagination.pageSize;
+    const end = start + pagination.pageSize;
+    return filteredDevices.slice(start, end);
+  }, [filteredDevices, pagination.page, pagination.pageSize]);
+
+  useEffect(() => {
+    setPagination(prev => ({
+      ...prev,
+      total: filteredDevices.length,
+      totalPages: Math.ceil(filteredDevices.length / prev.pageSize),
+    }));
+  }, [filteredDevices.length, pagination.pageSize]);
+
+  useEffect(() => {
+    if (selectedDeviceId) {
+      const index = filteredDevices.findIndex(d => d.deviceId === selectedDeviceId);
+      if (index >= 0) {
+        const targetPage = Math.floor(index / pagination.pageSize) + 1;
+        if (targetPage !== pagination.page) {
+          setPagination(prev => ({ ...prev, page: targetPage }));
+        }
+      }
     }
-  };
+  }, [selectedDeviceId, filteredDevices, pagination.pageSize]);
+
+  useEffect(() => {
+    if (selectedDeviceId && selectedRowRef.current) {
+      selectedRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [selectedDeviceId, pagination.page]);
 
   const handleSort = (field) => {
     if (sortBy === field) {
@@ -58,9 +99,11 @@ function DeviceTable({ filters }) {
   };
 
   const getRowClass = (device) => {
-    if (device.warningLevel === 'critical') return 'critical-row';
-    if (device.hasWarning) return 'warning-row';
-    return '';
+    const classes = [];
+    if (device.warningLevel === 'critical') classes.push('critical-row');
+    else if (device.hasWarning) classes.push('warning-row');
+    if (device.deviceId === selectedDeviceId) classes.push('selected-row');
+    return classes.join(' ');
   };
 
   const formatMoM = (value) => {
@@ -94,10 +137,14 @@ function DeviceTable({ filters }) {
     setPagination(prev => ({ ...prev, page }));
   };
 
+  const handleRowClick = (deviceId) => {
+    onDeviceSelect(deviceId);
+  };
+
   return (
     <div>
-      {loading ? (
-        <div className="loading">加载中...</div>
+      {devices.length === 0 ? (
+        <div className="loading">暂无数据</div>
       ) : (
         <>
           <table className="data-table">
@@ -124,8 +171,13 @@ function DeviceTable({ filters }) {
             </tr>
             </thead>
             <tbody>
-            {devices.map(device => (
-              <tr key={device.deviceId} className={getRowClass(device)}>
+            {paginatedDevices.map(device => (
+              <tr
+                key={device.deviceId}
+                className={getRowClass(device)}
+                onClick={() => handleRowClick(device.deviceId)}
+                ref={device.deviceId === selectedDeviceId ? selectedRowRef : null}
+              >
                 <td>
                   <strong>{device.deviceId}</strong>
                   {device.hasWarning && (

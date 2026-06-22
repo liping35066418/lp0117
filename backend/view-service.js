@@ -237,6 +237,22 @@ app.get('/api/view/filters', async (req, res) => {
   }
 });
 
+app.get('/api/logs', async (req, res) => {
+  try {
+    const { deviceId, project, startDate, endDate } = req.query;
+    const params = {};
+    if (deviceId) params.deviceId = deviceId;
+    if (project) params.project = project;
+    if (startDate) params.startDate = startDate;
+    if (endDate) params.endDate = endDate;
+
+    const result = await fetchFromCompute('/api/logs', params);
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 app.get('/api/view/device/:deviceId', async (req, res) => {
   try {
     const { deviceId } = req.params;
